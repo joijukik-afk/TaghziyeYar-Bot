@@ -10,7 +10,6 @@ GENERAL_COMMANDS = [
     BotCommand("start", "🚀 شروع کار با ربات"),
     BotCommand("help", "📖 راهنمای کامل"),
     BotCommand("menu", "🏠 منوی اصلی"),
-    BotCommand("blackfriday", "🛍️ تخفیف‌های بلک‌فرایدی"),
     BotCommand("advsearch", "🔎 جستجوی پیشرفته با فیلتر"),  # ✅ NEW
     BotCommand("search", "🔍 جستجوی هوشمند"),
     BotCommand("translate", "🌐 ترجمه هوشمند"),

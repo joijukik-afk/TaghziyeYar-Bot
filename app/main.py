@@ -7,7 +7,6 @@ import os
 import re
 import time
 import threading
-import datetime
 import json
 import html
 import traceback
@@ -71,7 +70,6 @@ from app.services.card_generator import generate_ai_health_card
 from app.services.image_generator import generate_group_cover
 from app.services.news_service import get_global_magazine_news
 from app.services.agent_search_service import get_agent_search_service
-from app.services.blackhunt import get_engine, get_auto_hunter
 from app.bot.commands_setup import setup_commands
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=get_settings().log_level)
@@ -80,31 +78,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 # ---------------------------------------------------------------------------
-#  🛍️ Black Friday Helpers
+#  Helper: extract replied text
 # ---------------------------------------------------------------------------
-BLACK_FRIDAY_KEYWORDS = [
-    "بلک فرایدی", "بلک‌فرایدی", "black friday", "جمعه سیاه", "حراج",
-    "تخفیف", "آف", "کد تخفیف", "حراج پاییزه", "بانی جمعه", "بلک فرایدی ۱۴۰۵",
-]
-
-
-def _is_black_friday_period() -> bool:
-    """بازه میلادی معادل ۱ تا ۱۰ آذر ۱۴۰۵."""
-    now = datetime.datetime.now()
-    return datetime.datetime(2026, 11, 22) <= now <= datetime.datetime(2026, 12, 1)
-
-
-def _should_auto_black_friday(user_text: str, replied_text: str = "") -> bool:
-    """تشخیص خودکار نیاز به کارشناس بلک‌فرایدی."""
-    combined = (user_text + " " + replied_text).lower()
-    if any(kw in combined for kw in BLACK_FRIDAY_KEYWORDS):
-        return True
-    if _is_black_friday_period():
-        shopping_kw = ["قیمت", "خرید", "تخفیف", "حراج", "کد تخفیف"]
-        return any(kw in combined for kw in shopping_kw)
-    return False
-
-
 def _extract_replied_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
     """استخراج ایمن متن پیام ریپلای‌شده."""
     if not update.message or not update.message.reply_to_message:
@@ -114,12 +89,7 @@ def _extract_replied_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return ""
     replied_user = replied_msg.from_user
     candidate = replied_msg.text
-    if (
-        replied_user
-        and replied_user.id != context.bot.id
-        and len(candidate) < 300
-        and "کارشناس بلک‌فرایدی فعال شد" not in candidate
-    ):
+    if replied_user and replied_user.id != context.bot.id and len(candidate) < 300:
         return candidate
     return ""
 
@@ -266,7 +236,6 @@ def remove_leading_greeting(text: str) -> str:
 
 def main_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🛍️ بلک‌فرایدی", callback_data="menu_black_friday")],
         [InlineKeyboardButton("🎭 تغییر شخصیت", callback_data="menu_persona"), InlineKeyboardButton("👁️ تحلیل عکس", callback_data="menu_vision")],
         [InlineKeyboardButton("🎨 تصویرسازی AI", callback_data="menu_imagine"), InlineKeyboardButton("🔍 جستجوی هوشمند", callback_data="menu_search")],
         [InlineKeyboardButton("🌐 ترجمه", callback_data="menu_translate"), InlineKeyboardButton("🔊 تبدیل متن به صدا", callback_data="menu_tts")],
@@ -340,24 +309,6 @@ async def cmd_privacy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message: await update.message.reply_text(with_signature(msg.SETTINGS_TEXT), parse_mode="HTML")
-
-
-# ---------------------------------------------------------------------------
-#  🛍️ Black Friday Command
-# ---------------------------------------------------------------------------
-@rate_limited
-async def cmd_blackfriday(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """فعال‌سازی دستی کارشناس بلک‌فرایدی."""
-    await ensure_user_and_group(update)
-    context.user_data["override_persona"] = "black_friday"
-    text = msg.BLACK_FRIDAY_WELCOME
-    if update.callback_query:
-        try:
-            await update.callback_query.edit_message_text(with_signature(text), parse_mode="HTML", disable_web_page_preview=True)
-        except BadRequest:
-            await update.callback_query.message.reply_text(with_signature(text), parse_mode="HTML", disable_web_page_preview=True)
-    elif update.message:
-        await update.message.reply_text(with_signature(text), parse_mode="HTML", disable_web_page_preview=True)
 
 
 @rate_limited
@@ -546,7 +497,7 @@ async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 # ---------------------------------------------------------------------------
-#  Text -> AI (با پشتیبانی کامل از BLACKHUNT و ریپلای)
+#  Text -> AI
 # ---------------------------------------------------------------------------
 async def _process_ai_response(update: Update, context: ContextTypes.DEFAULT_TYPE, user_text: str, reply_context: str):
     user = update.effective_user
@@ -554,57 +505,11 @@ async def _process_ai_response(update: Update, context: ContextTypes.DEFAULT_TYP
     message_id = update.message.message_id
 
     try:
-        override_persona = context.user_data.pop("override_persona", None)
         state = await get_user_state(user.id)
-        real_persona_key = state.persona_key if state else "default"
-        persona_key = override_persona if override_persona else real_persona_key
+        persona_key = state.persona_key if state else "default"
         chat_history = json.loads(state.chat_history_json) if state else []
         persona_data = persona_cmd.PERSONAS.get(persona_key, {})
         persona_prompt = persona_data.get("prompt")
-
-        # 👈 بلوک BLACKHUNT — موتور واقعی
-        if persona_key == "black_friday":
-            try:
-                replied_text = _extract_replied_text(update, context)
-                user_request = user_text.strip()
-                if replied_text:
-                    user_request = f"{replied_text.strip()} — {user_text.strip()}"
-
-                status_msg = await context.bot.send_message(
-                    chat_id=chat_id,
-                    text=(
-                        f"🛍️ در حال شکار تخفیف برای «{user_request[:50]}»...\n\n"
-                        f"🧠 تحلیل درخواست با AI\n"
-                        f"🔍 جستجو در دیجی‌کالا + ترب + وب\n"
-                        f"🧮 اعتبارسنجی قیمت و تخفیف"
-                    ),
-                )
-
-                engine = get_engine()
-                deals, stats, intent = await engine.search(user_request)
-                await status_msg.delete()
-
-                report = await engine.format_report(deals, stats, intent)
-                await _send_html_safe(
-                    bot=context.bot, chat_id=chat_id, text=report, reply_to=message_id
-                )
-
-                chat_history.append({"role": "user", "content": user_text})
-                chat_history.append({"role": "assistant", "content": report})
-                if len(chat_history) > 10:
-                    chat_history = chat_history[-10:]
-                await save_user_state(user.id, real_persona_key, chat_history)
-            except Exception as e:
-                logger.error(f"BlackHunt failed: {e}", exc_info=True)
-                try:
-                    await context.bot.send_message(
-                        chat_id=chat_id,
-                        text="❌ در شکار تخفیف خطایی رخ داد. لطفاً دوباره تلاش کنید یا از /advsearch استفاده کنید.",
-                    )
-                except:
-                    pass
-
-            return  # هرگز به AI fall-through نکن
 
         # 👈 ادامه پردازش عادی AI
         text_lower = user_text.lower()
@@ -660,7 +565,7 @@ async def _process_ai_response(update: Update, context: ContextTypes.DEFAULT_TYP
         chat_history.append({"role": "user", "content": clean_text})
         chat_history.append({"role": "assistant", "content": reply})
         if len(chat_history) > 10: chat_history = chat_history[-10:]
-        await save_user_state(user.id, real_persona_key, chat_history)
+        await save_user_state(user.id, persona_key, chat_history)
         if is_voice_request and reply:
             await voice_cmd.generate_and_send_voice(context.bot, chat_id, reply, voice_type)
         else:
@@ -701,9 +606,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     replied_text = _extract_replied_text(update, context)
 
-    if _should_auto_black_friday(original_text, replied_text):
-        context.user_data["override_persona"] = "black_friday"
-
     reply_context = ""
     if update.message.reply_to_message:
         replied_user = update.message.reply_to_message.from_user
@@ -719,10 +621,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     query = update.callback_query
     if not query: return
     await query.answer(); data = query.data or ""
-    if data == "menu_black_friday":
-        # ✅ به‌جای persona، wizard جستجوی هوشمند باز شود
-        await srch_wizard_start(update, context)
-        return
     if data == "menu_persona": await persona_cmd.cmd_persona(update, context); return
     if data == "menu_vision":
         await query.edit_message_text(with_signature("👁️ <b>تحلیل عکس</b>\n\nیک عکس بفرست و بزن:\n<code>/vision</code>\n<code>/roast</code>\n<code>/ocr</code>\n<code>/food</code>\n<code>/barcode</code>"), parse_mode="HTML"); return
@@ -821,8 +719,7 @@ async def cmd_advertise(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "با ربات <b>تغذیه‌یار</b>، یک کارت دیجیتال اختصاصی دریافت کنید! 🪪\n\n"
         "🎨 <b>و همچنین:</b>\n"
         "👁️ تحلیل عکس با AI | 🔍 جستجوی هوشمند | 🌐 ترجمه\n"
-        "🎭 تغییر شخصیت | 🔊 تبدیل متن به صدا | 🎧 موسیقی\n"
-        "🛍️ کارشناس بلک‌فرایدی\n\n"
+        "🎭 تغییر شخصیت | 🔊 تبدیل متن به صدا | 🎧 موسیقی\n\n"
         "👇 همین حالا کلیک کنید:"
     )
     keyboard = [[InlineKeyboardButton("🪪 دریافت کارت سلامت", url=f"https://t.me/{context.bot.username}?start=mycard")]]
@@ -989,25 +886,8 @@ async def post_init(application: Application) -> None:
             _auto_post_job, interval=3600, first=first, name="auto_nutrition_post"
         )
 
-    # 👈 AutoHunter — singleton را می‌سازیم و bot واقعی را به آن می‌دهیم
-    try:
-        hunter = get_auto_hunter(application.bot)
-        task = asyncio.create_task(hunter.run_forever(), name="AutoHunter")
-        application.bot_data["auto_hunter_task"] = task
-        logger.info("✅ AutoHunter background task started successfully.")
-    except Exception as e:
-        logger.error("❌ AutoHunter not started: %s", e, exc_info=True)
-
 
 async def post_shutdown(application: Application) -> None:
-    task = application.bot_data.get("auto_hunter_task")
-    if task and not task.done():
-        task.cancel()
-        try:
-            await task
-        except (asyncio.CancelledError, Exception):
-            pass
-        logger.info("AutoHunter task cancelled.")
     await dispose_engine()
 
 
@@ -1047,7 +927,6 @@ def build_application() -> Application:
     app.add_handler(CommandHandler("profile", cmd_profile)); app.add_handler(CommandHandler("mycard", cmd_mycard))
     app.add_handler(CommandHandler("setup", cmd_setup)); app.add_handler(CommandHandler("cancel", cmd_cancel))
     app.add_handler(CommandHandler("tagall", cmd_tagall))
-    app.add_handler(CommandHandler("blackfriday", cmd_blackfriday))
     # --- Tools Commands ---
     app.add_handler(CommandHandler("tts", tts_cmd.cmd_tts))
     app.add_handler(CommandHandler("voice", voice_cmd.cmd_voice))

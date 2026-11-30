@@ -54,15 +54,6 @@ from app.bot import vision_commands as vision_cmd
 from app.bot import sticker_commands as sticker_cmd
 from app.bot import barcode_commands as barcode_cmd
 
-# ✅ NEW: Smart Search Wizard
-from app.bot.search_wizard import (
-    build_search_wizard_conversation,
-    start_wizard as srch_wizard_start,
-    cb_page as srch_cb_page,
-    cb_toggle_unverified as srch_cb_toggle,
-    cb_noop as srch_cb_noop,
-)
-
 from app.bot.content import get_fact, get_myth, get_tip
 from app.services.ai_service import get_ai_service, VOICE_SYSTEM_PROMPT
 from app.services.auto_content import broadcast_auto_content, post_auto_content
@@ -75,6 +66,23 @@ from app.bot.commands_setup import setup_commands
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=get_settings().log_level)
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
+
+# ---------------------------------------------------------------------------
+#  Optional: Search Wizard (Black Friday) — loads only if available
+# ---------------------------------------------------------------------------
+SEARCH_WIZARD_AVAILABLE = False
+try:
+    from app.bot.search_wizard import (
+        build_search_wizard_conversation,
+        start_wizard as srch_wizard_start,
+        cb_page as srch_cb_page,
+        cb_toggle_unverified as srch_cb_toggle,
+        cb_noop as srch_cb_noop,
+    )
+    SEARCH_WIZARD_AVAILABLE = True
+    logger.info("Search Wizard (advsearch) loaded.")
+except ImportError as e:
+    logger.warning("Search Wizard not available (optional): %s", e)
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +103,7 @@ def _extract_replied_text(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 # ---------------------------------------------------------------------------
-#  🚨 Global Error Handler
+#  Global Error Handler
 # ---------------------------------------------------------------------------
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     logger.error("Exception while handling an update:", exc_info=context.error)
@@ -137,7 +145,7 @@ async def notify_owner(context: ContextTypes.DEFAULT_TYPE, actor: User, action: 
 
 
 # ---------------------------------------------------------------------------
-#  🚫 Global Ban System
+#  Global Ban System
 # ---------------------------------------------------------------------------
 async def check_user_ban(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
@@ -179,7 +187,7 @@ def _start_health_server() -> None:
 
 
 # ---------------------------------------------------------------------------
-#  🤖 Auto-post Job
+#  Auto-post Job
 # ---------------------------------------------------------------------------
 async def _auto_post_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
@@ -511,7 +519,6 @@ async def _process_ai_response(update: Update, context: ContextTypes.DEFAULT_TYP
         persona_data = persona_cmd.PERSONAS.get(persona_key, {})
         persona_prompt = persona_data.get("prompt")
 
-        # 👈 ادامه پردازش عادی AI
         text_lower = user_text.lower()
         voice_triggers = ["ویس", "صوتی", "صدا", "بخون", "ضبط کن"]
         is_voice_request = any(w in text_lower for w in voice_triggers)
@@ -580,8 +587,6 @@ async def _process_ai_response(update: Update, context: ContextTypes.DEFAULT_TYP
 @rate_limited
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.message or not update.message.text: return
-    # ✅ NEW: اگر wizard متن را مصرف کرده، از پردازش مجدد جلوگیری کن
-    if context.user_data.pop("srch_consume_next_text", False): return
     if not is_for_me(update, context): return
     await ensure_user_and_group(update)
     original_text = clean_mention(update.message.text, context.bot.username or "")
@@ -621,6 +626,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     query = update.callback_query
     if not query: return
     await query.answer(); data = query.data or ""
+    if data == "menu_black_friday" and SEARCH_WIZARD_AVAILABLE:
+        await srch_wizard_start(update, context); return
     if data == "menu_persona": await persona_cmd.cmd_persona(update, context); return
     if data == "menu_vision":
         await query.edit_message_text(with_signature("👁️ <b>تحلیل عکس</b>\n\nیک عکس بفرست و بزن:\n<code>/vision</code>\n<code>/roast</code>\n<code>/ocr</code>\n<code>/food</code>\n<code>/barcode</code>"), parse_mode="HTML"); return
@@ -915,11 +922,12 @@ def build_application() -> Application:
     app.add_handler(ChatMemberHandler(gmanager.on_bot_added, ChatMemberHandler.MY_CHAT_MEMBER), group=-1)
     app.add_handler(MessageHandler(filters.ChatType.GROUPS & filters.ALL, gmanager.on_group_message), group=-1)
 
-    # --- Smart Search Wizard (group -1 → runs before TEXT handler) ---
-    app.add_handler(build_search_wizard_conversation(), group=-1)
-    app.add_handler(CallbackQueryHandler(srch_cb_page, pattern=r"^srch:page:"), group=-1)
-    app.add_handler(CallbackQueryHandler(srch_cb_toggle, pattern=r"^srch:toggle_unverified$"), group=-1)
-    app.add_handler(CallbackQueryHandler(srch_cb_noop, pattern=r"^srch:noop$"), group=-1)
+    # --- Smart Search Wizard (optional - only if available) ---
+    if SEARCH_WIZARD_AVAILABLE:
+        app.add_handler(build_search_wizard_conversation(), group=-1)
+        app.add_handler(CallbackQueryHandler(srch_cb_page, pattern=r"^srch:page:"), group=-1)
+        app.add_handler(CallbackQueryHandler(srch_cb_toggle, pattern=r"^srch:toggle_unverified$"), group=-1)
+        app.add_handler(CallbackQueryHandler(srch_cb_noop, pattern=r"^srch:noop$"), group=-1)
 
     # --- Core Commands ---
     app.add_handler(CommandHandler("start", cmd_start)); app.add_handler(CommandHandler("help", cmd_help)); app.add_handler(CommandHandler("menu", cmd_menu))

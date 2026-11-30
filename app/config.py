@@ -149,39 +149,6 @@ class Settings(BaseSettings):
     )
 
     # ============================================================
-    # BlackHunt / AutoHunter
-    # ============================================================
-    auto_hunter_enabled: bool = Field(
-        default=True,
-        validation_alias=AliasChoices("AUTO_HUNTER_ENABLED", "auto_hunter_enabled"),
-    )
-    auto_hunter_min_discount: int = Field(
-        default=10,
-        validation_alias=AliasChoices(
-            "AUTO_HUNTER_MIN_DISCOUNT", "auto_hunter_min_discount",
-        ),
-    )
-    auto_hunter_interval_seconds: int = Field(
-        default=300,
-        validation_alias=AliasChoices(
-            "AUTO_HUNTER_INTERVAL_SECONDS", "auto_hunter_interval_seconds",
-        ),
-    )
-    auto_hunter_max_results_per_store: int = Field(
-        default=6,
-        validation_alias=AliasChoices(
-            "AUTO_HUNTER_MAX_RESULTS_PER_STORE",
-            "auto_hunter_max_results_per_store",
-        ),
-    )
-    auto_hunter_query: str = Field(
-        default="تخفیف بلک فرایدی",
-        validation_alias=AliasChoices(
-            "AUTO_HUNTER_QUERY", "auto_hunter_query",
-        ),
-    )
-
-    # ============================================================
     # Validators
     # ============================================================
     @field_validator("admin_ids", mode="before")
@@ -224,24 +191,6 @@ class Settings(BaseSettings):
             if not v.startswith(("http://", "https://")):
                 v = "http://" + v
             return v
-        return v
-
-    @field_validator("auto_hunter_min_discount")
-    @classmethod
-    def validate_discount_range(cls, v: int) -> int:
-        if not (0 <= v <= 100):
-            raise ValueError(
-                "auto_hunter_min_discount must be between 0 and 100"
-            )
-        return v
-
-    @field_validator("auto_hunter_interval_seconds")
-    @classmethod
-    def validate_interval(cls, v: int) -> int:
-        if v < 30:
-            raise ValueError(
-                "auto_hunter_interval_seconds must be >= 30"
-            )
         return v
 
     # ============================================================
